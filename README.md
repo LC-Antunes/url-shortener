@@ -3,4 +3,7 @@
 - I decided for the case of link collision, if two links produce the same N characters of SHA-256 encoding, I'll add a count to the url and hash again. Possibly meaning ill prepend/append a counter to the link that collides, as I researched this changes the entire output, rather than what I previously thought just changes/adds 1 character to the output.
 - Q: Should the redirect send users straight into the url they typed? A: I don't think so as long as the redirect sends them back specifically to the page they want. Plus the url normalization wont touch too many things before the path, so queries and the path will still remain a specific link within the database.
 - Non-ASCII domains are not converted into ASCII yet just because i expect most of my clients to use links that dont have special characters. The same domain may get two codes, but ill revisit this later.
-- Chose short link length N = 7 because the retry chance stays under 1% up to ~40 billion links."
+- Chose short link length N = 7 because the retry chance stays under 1% up to ~40 billion links.
+- Reject URL's with no scheme as defaulting to one can give users the wrong short link. Afterwards I might implement a system that asks the user for http or https if they provide no scheme.
+- I decided to use the redirect return code 302 instead of 301. This is because I dont want users to cache a code in their browser that might change or lead to a website that can turn malicious. The Cons that come with this is: clients might have to wait to be redirected, traffic could pile up if I dont handle load balancing correctly, and shortened code url's aren't exactly permanent.
+- Status codes: 400 for bad input, 500 for internal server errors

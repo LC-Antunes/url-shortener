@@ -84,3 +84,10 @@ def link_to_short(url):
     actual_code = add_pair_to_database(processed_url, short_code)
     return actual_code
     pass
+
+#check if a code is in the urldb
+def check_code(code) -> tuple[str,bool]:
+    if urldb.get(code):
+        return urldb[code], (code in urldb.keys())
+    else:
+        return "", False
