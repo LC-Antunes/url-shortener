@@ -47,9 +47,10 @@ class TestNormalizeUrl(ShortenerTestCase):
     def test_strips_surrounding_whitespace(self):
         self.assertEqual(normalize_url("  https://a.com/x\n"), "https://a.com/x")
 
-    # Assumes you pick "default to https" for a missing scheme; flip it if you reject instead.
-    def test_missing_scheme_defaults_to_https(self):
-        self.assertEqual(normalize_url("example.com/x"), "https://example.com/x")
+    # Decision: a missing scheme is rejected, not defaulted to https.
+    def test_missing_scheme_is_rejected(self):
+        with self.assertRaises(ValueError):
+            normalize_url("example.com/x")
 
     def test_rejects_bad_input(self):
         bad_urls = [
@@ -60,6 +61,8 @@ class TestNormalizeUrl(ShortenerTestCase):
             "https://",
             "https://a.com/my file",
             "https://a.com/\r\nSet-Cookie: x=1",
+            "https://a.com/a\nb",
+            "https://a.com/a\tb",
         ]
         for bad in bad_urls:
             with self.subTest(url=bad):
