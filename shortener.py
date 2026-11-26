@@ -1,10 +1,9 @@
-import hashlib, base64
+import hashlib, base64, sqlite3
 from urllib.parse import urlsplit
 
-# the in-memory dictionary of stored links and the length of the short link code
-urldb = dict()
 N = 7
 # First work on making the endpoint for the url
+# GYAAAAAHHHHAAAAAAAAAA!!!!
 
 def normalize_url(raw_url):
     # probably put this in a try catch so that errors dont just break the code.
@@ -59,35 +58,47 @@ def url_to_hash_to_code(clean_url, counter):
     return coded_string[0:N] # return first N characters
     # pass
 
-def add_pair_to_database(proced_url, code):
+def add_pair_to_database(proced_url, code, db : sqlite3.Connection):
     counter = 1
     current_code = code
-    while current_code in urldb:
+    dbres = db.execute("SELECT * FROM links WHERE code = ?", (current_code,))
+    result = dbres.fetchone()
+    while result is not None:
         if counter >= 64:
             raise RuntimeError("exceeded max hash retries")
-        if urldb[current_code] == proced_url:
+        if result[1] == proced_url:
             return current_code
         current_code = url_to_hash_to_code(proced_url, counter)
+        dbres = db.execute("SELECT * FROM links WHERE code = ?", (current_code,))
+        result = dbres.fetchone()
         counter += 1
-    urldb[current_code] = proced_url
+    db.execute("INSERT INTO links(code, url) VALUES (?, ?)", (current_code, proced_url))
+    db.commit()
     return current_code
     # pass
 
 # Master function that adds everything toegether
-def link_to_short(url):
+def link_to_short(url, db):
     # Add to dict when done
     # first normalize the url
     processed_url = normalize_url(url)
     # next convert the url to a short code (this may be a dedup, so only show the keyvalue pair when its successful)
     short_code = url_to_hash_to_code(processed_url, 0)
     # add link and code to dict via while loop counter
-    actual_code = add_pair_to_database(processed_url, short_code)
+    actual_code = add_pair_to_database(processed_url, short_code, db)
     return actual_code
     pass
 
 #check if a code is in the urldb
-def check_code(code) -> tuple[str,bool]:
-    if urldb.get(code):
-        return urldb[code], (code in urldb.keys())
+def check_code(code, db : sqlite3.Connection) -> tuple[str,bool]:
+    dbres = db.execute("SELECT * FROM links WHERE code = ?", (code,))
+    result = dbres.fetchone()
+    if result:
+        return result[1], True
     else:
         return "", False
+
+# SQLite functionality
+def initdb(db : sqlite3.Connection):
+    db.execute("CREATE TABLE IF NOT EXISTS links(code TEXT PRIMARY KEY NOT NULL, url TEXT UNIQUE NOT NULL, created_at TEXT DEFAULT CURRENT_TIMESTAMP NOT NULL) STRICT")
+

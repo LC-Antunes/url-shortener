@@ -52,4 +52,4 @@ Python with Flask or FastAPI (his choice). SQLite first, Postgres later.
 - A few tests per milestone.
 
 ## Current status
-Not started. Next step: milestone 1.
+Started. Current step: milestone 3.

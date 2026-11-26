@@ -1,22 +1,34 @@
+import os
 import signal
+import sqlite3
 import string
+import tempfile
 import unittest
 
 import shortener
-from shortener import normalize_url, url_to_hash_to_code, link_to_short
+from shortener import normalize_url, url_to_hash_to_code, link_to_short, check_code, initdb
 
 URL_SAFE_CHARS = set(string.ascii_letters + string.digits + "-_")
 
 
 class ShortenerTestCase(unittest.TestCase):
-    # urldb and N are module globals, so reset them around every test
+    # every test gets its own empty in-memory database; N is a module global, so restore it
     def setUp(self):
-        shortener.urldb.clear()
+        self.db = sqlite3.connect(":memory:")
+        initdb(self.db)
         self.saved_n = shortener.N
 
     def tearDown(self):
         shortener.N = self.saved_n
-        shortener.urldb.clear()
+        self.db.close()
+
+    # read the table directly so these tests don't depend on check_code's return shape
+    def stored_url(self, code):
+        row = self.db.execute("SELECT url FROM links WHERE code = ?", (code,)).fetchone()
+        return row[0] if row else None
+
+    def row_count(self):
+        return self.db.execute("SELECT COUNT(*) FROM links").fetchone()[0]
 
 
 class TestNormalizeUrl(ShortenerTestCase):
@@ -88,30 +100,36 @@ class TestUrlToHashToCode(ShortenerTestCase):
 
 class TestLinkToShort(ShortenerTestCase):
     def test_returns_code_and_stores_normalized_url(self):
-        code = link_to_short("HTTPS://A.com/x")
+        code = link_to_short("HTTPS://A.com/x", self.db)
         self.assertEqual(len(code), shortener.N)
-        self.assertEqual(shortener.urldb[code], "https://a.com/x")
+        self.assertEqual(self.stored_url(code), "https://a.com/x")
 
     def test_same_url_twice_is_deduped(self):
-        first = link_to_short("https://a.com/x")
-        second = link_to_short("https://a.com/x")
+        first = link_to_short("https://a.com/x", self.db)
+        second = link_to_short("https://a.com/x", self.db)
         self.assertEqual(first, second)
-        self.assertEqual(len(shortener.urldb), 1)
+        self.assertEqual(self.row_count(), 1)
 
     def test_equivalent_urls_share_a_code(self):
-        self.assertEqual(link_to_short("https://A.com:443/x"), link_to_short("https://a.com/x"))
+        self.assertEqual(link_to_short("https://A.com:443/x", self.db), link_to_short("https://a.com/x", self.db))
+        self.assertEqual(self.row_count(), 1)
+
+    def test_bad_url_stores_nothing(self):
+        with self.assertRaises(ValueError):
+            link_to_short("javascript:alert(1)", self.db)
+        self.assertEqual(self.row_count(), 0)
 
     def test_forced_collisions_get_unique_codes_and_dedup_still_works(self):
         shortener.N = 1  # only 64 possible codes, so collisions are guaranteed
         urls = [f"https://a.com/{i}" for i in range(20)]
-        codes = [link_to_short(u) for u in urls]
+        codes = [link_to_short(u, self.db) for u in urls]
         self.assertEqual(len(set(codes)), len(urls))
         for url, code in zip(urls, codes):
             with self.subTest(url=url):
-                self.assertEqual(shortener.urldb[code], url)
-                self.assertEqual(link_to_short(url), code)  # retrace finds its own code
+                self.assertEqual(self.stored_url(code), url)
+                self.assertEqual(link_to_short(url, self.db), code)  # retrace finds its own code
+        self.assertEqual(self.row_count(), len(urls))
 
-    # Assumes you add a max-attempts guard that raises RuntimeError.
     def test_full_table_raises_instead_of_looping_forever(self):
         shortener.N = 1
         signal.signal(signal.SIGALRM, lambda *_: self.fail("retry loop never ended"))
@@ -119,9 +137,77 @@ class TestLinkToShort(ShortenerTestCase):
         try:
             with self.assertRaises(RuntimeError):
                 for i in range(200):
-                    link_to_short(f"https://a.com/{i}")
+                    link_to_short(f"https://a.com/{i}", self.db)
         finally:
             signal.alarm(0)
+
+
+class TestCheckCode(ShortenerTestCase):
+    # These assume check_code returns (url, found). Update them if you change it to "url or None".
+    def test_known_code_returns_its_url(self):
+        code = link_to_short("https://a.com/x", self.db)
+        url, found = check_code(code, self.db)
+        self.assertTrue(found)
+        self.assertEqual(url, "https://a.com/x")
+
+    def test_unknown_code_is_not_found(self):
+        url, found = check_code("zzzzzzz", self.db)
+        self.assertFalse(found)
+
+    def test_sql_in_code_is_treated_as_plain_text(self):
+        link_to_short("https://a.com/x", self.db)
+        url, found = check_code("x' OR '1'='1", self.db)
+        self.assertFalse(found)
+        check_code("x'; DROP TABLE links; --", self.db)
+        self.assertEqual(self.row_count(), 1)  # table still exists and still has its row
+
+
+class TestDatabase(ShortenerTestCase):
+    def test_initdb_twice_keeps_existing_rows(self):
+        link_to_short("https://a.com/x", self.db)
+        initdb(self.db)
+        self.assertEqual(self.row_count(), 1)
+
+    def test_created_at_is_filled_in_automatically(self):
+        code = link_to_short("https://a.com/x", self.db)
+        created_at = self.db.execute("SELECT created_at FROM links WHERE code = ?", (code,)).fetchone()[0]
+        self.assertRegex(created_at, r"^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$")
+
+    def test_duplicate_code_is_rejected_by_the_database(self):
+        self.db.execute("INSERT INTO links(code, url) VALUES ('abc', 'https://a.com/1')")
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.db.execute("INSERT INTO links(code, url) VALUES ('abc', 'https://a.com/2')")
+
+    def test_duplicate_url_is_rejected_by_the_database(self):
+        self.db.execute("INSERT INTO links(code, url) VALUES ('abc', 'https://a.com/1')")
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.db.execute("INSERT INTO links(code, url) VALUES ('xyz', 'https://a.com/1')")
+
+    def test_missing_url_is_rejected_by_the_database(self):
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.db.execute("INSERT INTO links(code, url) VALUES ('abc', NULL)")
+
+    # STRICT converts values it can convert without loss (12345 -> '12345'), so use raw bytes
+    def test_strict_table_rejects_wrong_types(self):
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.db.execute("INSERT INTO links(code, url) VALUES ('abc', X'00')")
+
+    # :memory: can't show this, so use a real file: a link must survive closing the connection
+    def test_link_survives_a_new_connection(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "test.db")
+            first = sqlite3.connect(path)
+            initdb(first)
+            code = link_to_short("https://a.com/x", first)
+            first.close()
+
+            second = sqlite3.connect(path)
+            try:
+                url, found = check_code(code, second)
+            finally:
+                second.close()
+        self.assertTrue(found)
+        self.assertEqual(url, "https://a.com/x")
 
 
 if __name__ == "__main__":
